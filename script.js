@@ -6,10 +6,11 @@ const timeEl = document.getElementById('time');
 const subEl = document.getElementById('sub');
 const ring = document.getElementById('ring');
 const CIRC = 2 * Math.PI * 112;
+const SILENT_VOLUME = 0.0001; // practically silent; exponential fades cannot reach 0
 const iconPause = '<svg viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>';
 const iconPlay = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
 
-let ctx, master, rainGain, rainSource, filterA, filterB;
+let ctx, master, rainGain, rainSource, highpassFilter, lowpassFilter;
 let running = false, startTime = 0, rafId = null, endTimer = null;
 
 /**
@@ -54,126 +55,214 @@ function makeNoiseBuffer(durationInSeconds){
   return noiseBuffer;
 }
 
-function playBong(atTime, gainVal){
-  const partials = [1, 2.01, 3.2, 4.8];
-  const amps = [1, 0.5, 0.28, 0.14];
-  const bongGain = ctx.createGain();
-  bongGain.gain.setValueAtTime(0.0001, atTime);
+/**
+ * Plays a bell-like "bong" by blending four tones that fade out together.
+ *
+ * @param {number} startAt - When to play the bong, in seconds on the audio clock.
+ * @param {number} volume - Peak volume of the loudest tone (0 to 1).
+ * @returns {void}
+ */
+function playBong(startAt, volume){
+  const baseFrequency = 220; // pitch of the lowest tone, in Hz
+  const pitchMultipliers = [1, 2.01, 3.2, 4.8]; // pitch of each tone, relative to the base
+  const toneVolumes = [1, 0.5, 0.28, 0.14]; // higher tones are quieter
+  const fadeInSeconds = 0.02;
+  const fadeOutEndSeconds = 3.6;
+  const stopAfterSeconds = 3.8; // just after the fade-out has ended
+
+  const bongGain = ctx.createGain(); // shared volume control for all tones
+  bongGain.gain.setValueAtTime(SILENT_VOLUME, startAt);
   bongGain.connect(master);
-  partials.forEach((p, i) => {
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.value = 220 * p;
-    const g = ctx.createGain();
-    const peak = gainVal * amps[i];
-    g.gain.setValueAtTime(0.0001, atTime);
-    g.gain.exponentialRampToValueAtTime(peak, atTime + 0.02);
-    g.gain.exponentialRampToValueAtTime(0.0001, atTime + 3.6);
-    osc.connect(g).connect(bongGain);
-    osc.start(atTime);
-    osc.stop(atTime + 3.8);
+
+  pitchMultipliers.forEach((pitchMultiplier, index) => {
+    const oscillator = ctx.createOscillator(); // generates the tone
+    oscillator.type = 'sine';
+    oscillator.frequency.value = baseFrequency * pitchMultiplier;
+
+    // Fade in almost instantly, then slowly fade out
+    const toneGain = ctx.createGain();
+    const peakVolume = volume * toneVolumes[index];
+    toneGain.gain.setValueAtTime(SILENT_VOLUME, startAt);
+    toneGain.gain.exponentialRampToValueAtTime(peakVolume, startAt + fadeInSeconds);
+    toneGain.gain.exponentialRampToValueAtTime(SILENT_VOLUME, startAt + fadeOutEndSeconds);
+
+    oscillator.connect(toneGain).connect(bongGain);
+    oscillator.start(startAt);
+    oscillator.stop(startAt + stopAfterSeconds);
   });
-  bongGain.gain.setValueAtTime(1, atTime);
+
+  bongGain.gain.setValueAtTime(1, startAt);
 }
 
-function startRain(atTime){
+/**
+ * Starts the looping rain sound and schedules its fade-in and fade-out.
+ *
+ * @param {number} startAt - When to start the rain, in seconds on the audio clock.
+ * @returns {void}
+ */
+function startRain(startAt){
+  const noiseLoopSeconds = 6;
+  const rainVolume = 0.9;
+
   rainSource = ctx.createBufferSource();
-  rainSource.buffer = makeNoiseBuffer(6);
+  rainSource.buffer = makeNoiseBuffer(noiseLoopSeconds);
   rainSource.loop = true;
 
-  filterA = ctx.createBiquadFilter();
-  filterA.type = 'highpass';
-  filterA.frequency.value = 500;
+  // Remove the low rumble
+  highpassFilter = ctx.createBiquadFilter();
+  highpassFilter.type = 'highpass';
+  highpassFilter.frequency.value = 500;
 
-  filterB = ctx.createBiquadFilter();
-  filterB.type = 'lowpass';
-  filterB.frequency.value = 6500;
+  // Remove the sharp hiss
+  lowpassFilter = ctx.createBiquadFilter();
+  lowpassFilter.type = 'lowpass';
+  lowpassFilter.frequency.value = 6500;
 
-  rainGain = ctx.createGain();
-  rainGain.gain.setValueAtTime(0.0001, atTime);
+  rainGain = ctx.createGain(); // volume control for the rain
+  rainGain.gain.setValueAtTime(SILENT_VOLUME, startAt);
 
-  rainSource.connect(filterA).connect(filterB).connect(rainGain).connect(master);
-  rainSource.start(atTime);
+  // Sound path: noise -> filters -> rain volume -> master volume
+  rainSource.connect(highpassFilter).connect(lowpassFilter).connect(rainGain).connect(master);
+  rainSource.start(startAt);
 
-  // fade in over FADE seconds
-  rainGain.gain.linearRampToValueAtTime(0.0001, atTime);
-  rainGain.gain.exponentialRampToValueAtTime(0.9, atTime + FADE);
-  // hold, then fade out at the end
-  const fadeOutStart = atTime + (TOTAL - FADE);
-  rainGain.gain.setValueAtTime(0.9, fadeOutStart);
-  rainGain.gain.exponentialRampToValueAtTime(0.0001, atTime + TOTAL);
+  // Fade in over FADE seconds
+  rainGain.gain.linearRampToValueAtTime(SILENT_VOLUME, startAt);
+  rainGain.gain.exponentialRampToValueAtTime(rainVolume, startAt + FADE);
+
+  // Hold the volume, then fade out at the end
+  const fadeOutStart = startAt + (TOTAL - FADE);
+  const fadeOutEnd = startAt + TOTAL;
+  rainGain.gain.setValueAtTime(rainVolume, fadeOutStart);
+  rainGain.gain.exponentialRampToValueAtTime(SILENT_VOLUME, fadeOutEnd);
 }
 
+/**
+ * Updates the clock, progress ring and text for the current moment.
+ * Schedules itself again on every screen refresh until the session is over.
+ *
+ * @returns {void}
+ */
 function tick(){
-  const elapsed = ctx.currentTime - startTime;
-  const remaining = TOTAL - elapsed;
-  if(remaining <= 0){
+  const elapsedSeconds = ctx.currentTime - startTime;
+  const remainingSeconds = TOTAL - elapsedSeconds;
+
+  if(remainingSeconds <= 0){
     timeEl.textContent = '0:00';
     ring.setAttribute('stroke-dashoffset', '0');
     finish();
     return;
   }
-  timeEl.textContent = formatSecondsToClock(remaining);
-  const progress = elapsed / TOTAL;
-  ring.setAttribute('stroke-dashoffset', (CIRC * (1-progress)).toFixed(1));
-  if(elapsed < FADE) subEl.textContent = 'settling in';
-  else if(remaining < FADE) subEl.textContent = 'letting go';
-  else subEl.textContent = 'breathe';
+
+  timeEl.textContent = formatSecondsToClock(remainingSeconds);
+
+  const progress = elapsedSeconds / TOTAL; // 0 = just started, 1 = done
+  const ringOffset = CIRC * (1 - progress); // the part of the ring that is still empty
+  ring.setAttribute('stroke-dashoffset', ringOffset.toFixed(1));
+
+  if(elapsedSeconds < FADE){
+    subEl.textContent = 'settling in';
+  } else if(remainingSeconds < FADE){
+    subEl.textContent = 'letting go';
+  } else {
+    subEl.textContent = 'breathe';
+  }
+
   rafId = requestAnimationFrame(tick);
 }
 
+/**
+ * Ends a session that ran to completion: shows "session complete",
+ * then resets the display after a short pause.
+ *
+ * @returns {void}
+ */
 function finish(){
+  const resetDelayInMs = 2600;
+
   running = false;
   icon.innerHTML = iconPlay;
-  playBtn.setAttribute('aria-label','Start meditation');
+  playBtn.setAttribute('aria-label', 'Start meditation');
   subEl.textContent = 'session complete';
+
   if(rafId) cancelAnimationFrame(rafId);
-  setTimeout(()=>{
+
+  setTimeout(() => {
     timeEl.textContent = '5:00';
     ring.setAttribute('stroke-dashoffset', CIRC.toFixed(1));
     subEl.textContent = 'press play';
-  }, 2600);
+  }, resetDelayInMs);
 }
 
+/**
+ * Ends a session early: cancels the timers, quickly fades out the rain
+ * and resets the display.
+ *
+ * @returns {void}
+ */
 function stop(){
+  const fadeOutSeconds = 0.6;
+  const stopAfterSeconds = 0.7; // just after the fade-out has ended
+
   running = false;
   if(rafId) cancelAnimationFrame(rafId);
   if(endTimer) clearTimeout(endTimer);
+
   const now = ctx ? ctx.currentTime : 0;
   if(rainGain){
+    // Drop the planned fades and fade out from the current volume instead
     rainGain.gain.cancelScheduledValues(now);
     rainGain.gain.setValueAtTime(rainGain.gain.value, now);
-    rainGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.6);
+    rainGain.gain.exponentialRampToValueAtTime(SILENT_VOLUME, now + fadeOutSeconds);
   }
   if(rainSource){
-    try{ rainSource.stop(now + 0.7); }catch(e){}
+    try {
+      rainSource.stop(now + stopAfterSeconds);
+    } catch(error){
+      // Ignore errors from stopping the rain
+    }
   }
+
   icon.innerHTML = iconPlay;
-  playBtn.setAttribute('aria-label','Start meditation');
+  playBtn.setAttribute('aria-label', 'Start meditation');
   timeEl.textContent = '5:00';
   ring.setAttribute('stroke-dashoffset', CIRC.toFixed(1));
   subEl.textContent = 'press play';
 }
 
+/**
+ * Starts a session: sets up the audio if needed, plays the opening bong,
+ * starts the rain, schedules the closing bong and starts updating the display.
+ *
+ * @returns {Promise<void>} Resolves once the session has started.
+ */
 async function start(){
+  const masterVolume = 0.85;
+  const bongVolume = 0.55;
+  const startDelaySeconds = 0.05; // gives the browser a moment to prepare the sound
+  const rainDelaySeconds = 0.5; // the rain starts just after the bong
+  const closingBongDelayInMs = (TOTAL - 0.1) * 1000; // just before the session ends
+
+  // Create the audio context once, on the first click
   if(!ctx){
     ctx = new (window.AudioContext || window.webkitAudioContext)();
     master = ctx.createGain();
-    master.gain.value = 0.85;
+    master.gain.value = masterVolume;
     master.connect(ctx.destination);
   }
   if(ctx.state === 'suspended') await ctx.resume();
 
   running = true;
   icon.innerHTML = iconPause;
-  playBtn.setAttribute('aria-label','Stop meditation');
+  playBtn.setAttribute('aria-label', 'Stop meditation');
   subEl.textContent = 'beginning';
 
-  const now = ctx.currentTime + 0.05;
-  startTime = now;
-  playBong(now, 0.55);
-  startRain(now + 0.5);
-  endTimer = setTimeout(()=>{ if(running) playBong(ctx.currentTime, 0.55); }, (TOTAL-0.1)*1000);
+  startTime = ctx.currentTime + startDelaySeconds;
+  playBong(startTime, bongVolume);
+  startRain(startTime + rainDelaySeconds);
+
+  endTimer = setTimeout(() => {
+    if(running) playBong(ctx.currentTime, bongVolume);
+  }, closingBongDelayInMs);
   rafId = requestAnimationFrame(tick);
 }
 

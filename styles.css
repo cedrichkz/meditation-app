@@ -1,13 +1,10 @@
 :root{
-  --bg-deep:#0e1912;
-  --bg-mid:#16261a;
-  --leaf-1:#2f4d33;
-  --leaf-2:#3f6b45;
-  --leaf-3:#587a52;
-  --ink:#eef1e6;
-  --ink-dim:#a9b6a3;
-  --ring:#cdd9c2;
-  --gold:#c9a86a;
+  --background:#f8f7f3;   /* warm off-white */
+  --ink:#18233f;          /* deep navy, for the clock */
+  --ink-dim:#5a6580;      /* softer navy, for small text */
+  --blue:#2f62e8;
+  --blue-dark:#2451cc;
+  --blue-faint:rgba(47,98,232,0.14);
   box-sizing:border-box;
   padding-top:env(safe-area-inset-top,0px);
   padding-bottom:env(safe-area-inset-bottom,0px);
@@ -17,7 +14,7 @@ html{scroll-padding-top:env(safe-area-inset-top,0px);}
 html,body{height:100%;}
 body{
   margin:0;
-  background:radial-gradient(ellipse at 50% 38%, var(--bg-mid) 0%, var(--bg-deep) 70%);
+  background:radial-gradient(ellipse at center, #fff 20%, var(--background) 65%);
   color:var(--ink);
   font-family:'Fraunces', Georgia, 'Times New Roman', serif;
   overflow:hidden;
@@ -31,31 +28,36 @@ body{
   display:flex;
   align-items:center;
   justify-content:center;
+  touch-action:pan-x pinch-zoom; /* vertical swipes change the session length */
 }
 
-/* Leaves */
-.leaf{
+/* Fog: two layers of soft blue mist that slowly drift past each other */
+.fog{
   position:absolute;
-  opacity:0.55;
-  filter:drop-shadow(0 8px 14px rgba(0,0,0,0.35));
-  transform-origin:50% 15%;
-  animation:sway 7s ease-in-out infinite;
-}
-.leaf svg{display:block;width:100%;height:100%;}
-@keyframes sway{
-  0%,100%{transform:rotate(-4deg) translateY(0px);}
-  50%{transform:rotate(4deg) translateY(-6px);}
-}
-.l1{top:-6%; left:-4%; width:34vmin; height:34vmin; animation-duration:8.5s;}
-.l2{bottom:-8%; right:-6%; width:40vmin; height:40vmin; animation-duration:9.5s; animation-delay:-2s;}
-.l3{top:6%; right:2%; width:20vmin; height:20vmin; animation-duration:6.5s; animation-delay:-1s;}
-.l4{bottom:4%; left:4%; width:18vmin; height:18vmin; animation-duration:7.5s; animation-delay:-3s;}
-.l5{top:42%; left:-8%; width:22vmin; height:22vmin; opacity:0.32; animation-duration:10s; animation-delay:-4s;}
-.l6{top:38%; right:-9%; width:24vmin; height:24vmin; opacity:0.32; animation-duration:11s; animation-delay:-1.5s;}
-.vignette{
-  position:absolute; inset:0;
-  background:radial-gradient(ellipse at 50% 45%, transparent 40%, rgba(6,12,8,0.55) 100%);
+  inset:0;
+  overflow:hidden;
   pointer-events:none;
+  /* No fog at all in the middle, only near the edges (100% is the edge of the screen) */
+  -webkit-mask-image:radial-gradient(ellipse farthest-side at center, transparent 68%, rgba(0,0,0,0.2) 82%, rgba(0,0,0,0.65) 98%, #000 115%);
+  mask-image:radial-gradient(ellipse farthest-side at center, transparent 68%, rgba(0,0,0,0.2) 82%, rgba(0,0,0,0.65) 98%, #000 115%);
+}
+.fog-layer{
+  /* The image is random cloud-like noise in blue, and repeats without visible edges */
+  --fog-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1600' height='1200'%3E%3Cfilter id='f' x='0' y='0' width='100%25' height='100%25' color-interpolation-filters='sRGB'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.0025 0.005' numOctaves='4' seed='8' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.36  0 0 0 0 0.54  0 0 0 0 0.95  2.6 0 0 0 -0.95'/%3E%3C/filter%3E%3Crect width='1600' height='1200' filter='url(%23f)'/%3E%3C/svg%3E");
+  position:absolute;
+  top:0;
+  left:0;
+  width:calc(100% + var(--fog-width)); /* one extra image, so the loop is seamless */
+  height:100%;
+  background-image:var(--fog-image);
+  background-size:var(--fog-width) auto;
+  animation:fog-drift linear infinite;
+}
+.fog-back{ --fog-width:2400px; opacity:0.6; animation-duration:400s; }
+.fog-front{ --fog-width:1600px; opacity:0.48; animation-duration:260s; animation-direction:reverse; }
+@keyframes fog-drift{
+  from{ transform:translateX(0); }
+  to{ transform:translateX(calc(-1 * var(--fog-width))); }
 }
 
 /* Core */
@@ -83,30 +85,72 @@ svg.ring{
   position:absolute; inset:0;
   transform:rotate(-90deg);
 }
-.ring-track{ fill:none; stroke:rgba(238,241,230,0.12); stroke-width:2.5; }
+.ring-track{ fill:none; stroke:var(--blue-faint); stroke-width:2.5; }
 .ring-progress{
-  fill:none; stroke:var(--ring); stroke-width:2.5; stroke-linecap:round;
+  fill:none; stroke:var(--blue); stroke-width:2.5; stroke-linecap:round;
   transition:stroke-dashoffset 0.3s linear;
 }
 button.play{
   position:absolute;
-  inset:14px;
+  inset:22px;
   border-radius:50%;
   border:none;
-  background:radial-gradient(circle at 32% 28%, #3d5c40, #1c2c1e 72%);
-  color:var(--ink);
+  background:var(--blue);
   cursor:pointer;
   display:flex;
   align-items:center;
   justify-content:center;
-  box-shadow:0 14px 30px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.06);
-  transition:transform 0.18s ease, box-shadow 0.18s ease;
+  box-shadow:0 16px 36px -10px rgba(47,98,232,0.5);
+  transition:transform 0.18s ease, background 0.18s ease;
 }
-button.play:hover{ transform:scale(1.02); }
+@media (hover:hover){
+  button.play:hover{ background:var(--blue-dark); transform:scale(1.02); }
+}
 button.play:active{ transform:scale(0.97); }
-button.play:focus-visible{ outline:2px solid var(--gold); outline-offset:6px; }
-.icon{ width:34%; height:34%; }
-.icon svg{ width:100%; height:100%; fill:var(--ink); }
+button.play:focus-visible{ outline:2px solid var(--blue); outline-offset:6px; }
+.icon{ width:32%; height:32%; }
+.icon svg{
+  display:block;
+  width:100%;
+  height:100%;
+  fill:#fff;
+  stroke:#fff; /* the outline rounds off the corners of the icon */
+  stroke-width:1.8;
+  stroke-linejoin:round;
+}
+.duration{
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  gap:4px;
+}
+.duration.arrows-hidden .duration-arrow{ visibility:hidden; } /* keeps their space, so nothing jumps */
+.duration-arrow{
+  width:44px;
+  height:44px;
+  padding:10px;
+  border:none;
+  border-radius:50%;
+  background:transparent;
+  cursor:pointer;
+  transition:background 0.18s ease, opacity 0.18s ease;
+}
+.duration-arrow svg{
+  display:block;
+  width:100%;
+  height:100%;
+  fill:none;
+  stroke:var(--ink-dim);
+  stroke-width:2;
+  stroke-linecap:round;
+  stroke-linejoin:round;
+}
+.duration-arrow:active{ background:var(--blue-faint); }
+.duration-arrow:focus-visible{ outline:2px solid var(--blue); outline-offset:2px; }
+.duration-arrow:disabled{ opacity:0.3; cursor:default; }
+@media (hover:hover){
+  .duration-arrow:hover:enabled{ background:rgba(47,98,232,0.08); }
+}
 .time{
   font-size:clamp(28px, 6vmin, 40px);
   font-weight:300;
@@ -118,6 +162,11 @@ button.play:focus-visible{ outline:2px solid var(--gold); outline-offset:6px; }
   color:var(--ink-dim);
   min-height:18px;
 }
+/* Short screens, such as a phone held sideways */
+@media (max-height:480px){
+  .core{ gap:8px; padding:8px; }
+  .btn-wrap{ width:40vmin; height:40vmin; }
+}
 @media (prefers-reduced-motion: reduce){
-  .leaf{ animation:none; }
+  .fog-layer{ animation:none; }
 }

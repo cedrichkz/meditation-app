@@ -3,7 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rain, 5 Minutes</title>
+<meta name="theme-color" content="#f8f7f3">
+<title>Rain</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,450&display=swap" rel="stylesheet">
@@ -11,13 +12,10 @@
 </head>
 <body>
 <div class="stage">
-  <div class="leaf l1"><svg viewBox="0 0 100 100"><path d="M50 4 C 78 22, 88 55, 50 96 C 12 55, 22 22, 50 4 Z" fill="var(--leaf-2)"/><path d="M50 10 L50 90" stroke="var(--leaf-1)" stroke-width="1.5" opacity="0.6"/></svg></div>
-  <div class="leaf l2"><svg viewBox="0 0 100 100"><path d="M50 4 C 78 22, 88 55, 50 96 C 12 55, 22 22, 50 4 Z" fill="var(--leaf-1)"/><path d="M50 10 L50 90" stroke="var(--leaf-3)" stroke-width="1.5" opacity="0.5"/></svg></div>
-  <div class="leaf l3"><svg viewBox="0 0 100 100"><path d="M50 4 C 78 22, 88 55, 50 96 C 12 55, 22 22, 50 4 Z" fill="var(--leaf-3)"/></svg></div>
-  <div class="leaf l4"><svg viewBox="0 0 100 100"><path d="M50 4 C 78 22, 88 55, 50 96 C 12 55, 22 22, 50 4 Z" fill="var(--leaf-2)"/></svg></div>
-  <div class="leaf l5"><svg viewBox="0 0 100 100"><path d="M50 4 C 78 22, 88 55, 50 96 C 12 55, 22 22, 50 4 Z" fill="var(--leaf-1)"/></svg></div>
-  <div class="leaf l6"><svg viewBox="0 0 100 100"><path d="M50 4 C 78 22, 88 55, 50 96 C 12 55, 22 22, 50 4 Z" fill="var(--leaf-3)"/></svg></div>
-  <div class="vignette"></div>
+  <div class="fog" aria-hidden="true">
+    <div class="fog-layer fog-back"></div>
+    <div class="fog-layer fog-front"></div>
+  </div>
 
   <div class="core">
     <div class="label" id="label">rain · 5 minutes</div>
@@ -33,8 +31,16 @@
         </span>
       </button>
     </div>
-    <div class="time" id="time">5:00</div>
     <div class="sub" id="sub">press play</div>
+    <div class="duration" id="durationPicker">
+      <button class="duration-arrow" id="increaseDurationBtn" type="button" aria-label="Longer session">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>
+      </button>
+      <div class="time" id="time">5:00</div>
+      <button class="duration-arrow" id="decreaseDurationBtn" type="button" aria-label="Shorter session">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+      </button>
+    </div>
   </div>
 </div>
 

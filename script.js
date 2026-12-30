@@ -1,9 +1,14 @@
+// Session lengths must be multiples of RAIN_LOOP_SECONDS, so the rain repeats without a gap
 const DEFAULT_SESSION_SECONDS = 300;
 const SHORTEST_SESSION_SECONDS = 30;
 const LONGEST_SESSION_SECONDS = 3600;
 const SESSION_STEP_SECONDS = 60; // how much one arrow press or swipe step changes
 const SWIPE_STEP_PIXELS = 40; // how far a finger moves for one step
 const FADE = 5;   // seconds
+const RECORDING_SAMPLE_RATE = 24000; // samples per second: enough for this rain, and keeps the file small
+const RAIN_LOOP_SECONDS = 6; // the rain repeats after this many seconds
+const RAIN_DELAY_SECONDS = 0.5; // the rain starts just after the opening bong
+const CLOSING_BONG_SECONDS = 4; // extra time at the end, so the closing bong can fade out
 const playBtn = document.getElementById('playBtn');
 const icon = document.getElementById('icon');
 const timeEl = document.getElementById('time');
@@ -14,13 +19,16 @@ const durationPicker = document.getElementById('durationPicker'); // the clock w
 const increaseDurationBtn = document.getElementById('increaseDurationBtn');
 const decreaseDurationBtn = document.getElementById('decreaseDurationBtn');
 const ring = document.getElementById('ring');
+const audioPlayer = document.getElementById('audioPlayer');
 const CIRC = 2 * Math.PI * 112;
 const SILENT_VOLUME = 0.0001; // practically silent; exponential fades cannot reach 0
 const iconPause = '<svg viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>';
 const iconPlay = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
 
-let ctx, master, rainGain, rainSource, highpassFilter, lowpassFilter;
-let running = false, startTime = 0, rafId = null, endTimer = null;
+let running = false, rafId = null;
+let recordingParts = null; // the opening, rain loop and ending that every session is built from
+let recordingUrl = null; // the address of the current session's audio file, in memory
+let fadeOutTimer = null;
 let sessionSeconds = DEFAULT_SESSION_SECONDS; // the length chosen with the arrows or a swipe
 let lastSwipeStepY = null; // finger height at the last step, null when not swiping
 
@@ -157,17 +165,18 @@ function endSwipe(){
  * Creates a mono audio buffer filled with soft, low-pitched ("brown-ish") noise.
  * Used as the base for the rain sound.
  *
+ * @param {BaseAudioContext} audioContext - The audio context to create the buffer with.
  * @param {number} durationInSeconds - Length of the noise in seconds.
  * @returns {AudioBuffer} The buffer containing the generated noise.
  */
-function makeNoiseBuffer(durationInSeconds){
+function makeNoiseBuffer(audioContext, durationInSeconds){
   const channelCount = 1;
   const smoothing = 0.02; // lower = deeper, softer noise
   const volumeBoost = 3.2; // smoothing makes the noise quieter, so turn it back up
 
-  const sampleRate = ctx.sampleRate; // samples per second
+  const sampleRate = 48000; // samples per second; a different number changes how the rain sounds
   const sampleCount = sampleRate * durationInSeconds;
-  const noiseBuffer = ctx.createBuffer(channelCount, sampleCount, sampleRate);
+  const noiseBuffer = audioContext.createBuffer(channelCount, sampleCount, sampleRate);
   const samples = noiseBuffer.getChannelData(0);
 
   let previousValue = 0;
@@ -182,13 +191,15 @@ function makeNoiseBuffer(durationInSeconds){
 }
 
 /**
- * Plays a bell-like "bong" by blending four tones that fade out together.
+ * Adds a bell-like "bong" to the sound, made of four tones that fade out together.
  *
- * @param {number} startAt - When to play the bong, in seconds on the audio clock.
+ * @param {BaseAudioContext} audioContext - The audio context to create the sound with.
+ * @param {AudioNode} output - Where to send the sound.
+ * @param {number} startAt - When to play the bong, in seconds from the beginning.
  * @param {number} volume - Peak volume of the loudest tone (0 to 1).
  * @returns {void}
  */
-function playBong(startAt, volume){
+function playBong(audioContext, output, startAt, volume){
   const baseFrequency = 220; // pitch of the lowest tone, in Hz
   const pitchMultipliers = [1, 2.01, 3.2, 4.8]; // pitch of each tone, relative to the base
   const toneVolumes = [1, 0.5, 0.28, 0.14]; // higher tones are quieter
@@ -196,17 +207,17 @@ function playBong(startAt, volume){
   const fadeOutEndSeconds = 3.6;
   const stopAfterSeconds = 3.8; // just after the fade-out has ended
 
-  const bongGain = ctx.createGain(); // shared volume control for all tones
+  const bongGain = audioContext.createGain(); // shared volume control for all tones
   bongGain.gain.setValueAtTime(SILENT_VOLUME, startAt);
-  bongGain.connect(master);
+  bongGain.connect(output);
 
   pitchMultipliers.forEach((pitchMultiplier, index) => {
-    const oscillator = ctx.createOscillator(); // generates the tone
+    const oscillator = audioContext.createOscillator(); // generates the tone
     oscillator.type = 'sine';
     oscillator.frequency.value = baseFrequency * pitchMultiplier;
 
     // Fade in almost instantly, then slowly fade out
-    const toneGain = ctx.createGain();
+    const toneGain = audioContext.createGain();
     const peakVolume = volume * toneVolumes[index];
     toneGain.gain.setValueAtTime(SILENT_VOLUME, startAt);
     toneGain.gain.exponentialRampToValueAtTime(peakVolume, startAt + fadeInSeconds);
@@ -221,34 +232,36 @@ function playBong(startAt, volume){
 }
 
 /**
- * Starts the looping rain sound and schedules its fade-in and fade-out.
+ * Adds the looping rain to the sound, including its fade-in and fade-out.
  *
- * @param {number} startAt - When to start the rain, in seconds on the audio clock.
+ * @param {BaseAudioContext} audioContext - The audio context to create the sound with.
+ * @param {AudioNode} output - Where to send the sound.
+ * @param {number} startAt - When to start the rain, in seconds from the beginning.
+ * @param {number} durationInSeconds - How long the rain lasts.
  * @returns {void}
  */
-function startRain(startAt){
-  const noiseLoopSeconds = 6;
+function startRain(audioContext, output, startAt, durationInSeconds){
   const rainVolume = 0.9;
 
-  rainSource = ctx.createBufferSource();
-  rainSource.buffer = makeNoiseBuffer(noiseLoopSeconds);
+  const rainSource = audioContext.createBufferSource();
+  rainSource.buffer = makeNoiseBuffer(audioContext, RAIN_LOOP_SECONDS);
   rainSource.loop = true;
 
   // Remove the low rumble
-  highpassFilter = ctx.createBiquadFilter();
+  const highpassFilter = audioContext.createBiquadFilter();
   highpassFilter.type = 'highpass';
   highpassFilter.frequency.value = 500;
 
   // Remove the sharp hiss
-  lowpassFilter = ctx.createBiquadFilter();
+  const lowpassFilter = audioContext.createBiquadFilter();
   lowpassFilter.type = 'lowpass';
   lowpassFilter.frequency.value = 6500;
 
-  rainGain = ctx.createGain(); // volume control for the rain
+  const rainGain = audioContext.createGain(); // volume control for the rain
   rainGain.gain.setValueAtTime(SILENT_VOLUME, startAt);
 
-  // Sound path: noise -> filters -> rain volume -> master volume
-  rainSource.connect(highpassFilter).connect(lowpassFilter).connect(rainGain).connect(master);
+  // Sound path: noise -> filters -> rain volume -> output
+  rainSource.connect(highpassFilter).connect(lowpassFilter).connect(rainGain).connect(output);
   rainSource.start(startAt);
 
   // Fade in over FADE seconds
@@ -256,13 +269,169 @@ function startRain(startAt){
   rainGain.gain.exponentialRampToValueAtTime(rainVolume, startAt + FADE);
 
   // Hold the volume, then fade out at the end
-  const fadeOutStart = startAt + (sessionSeconds - FADE);
-  const fadeOutEnd = startAt + sessionSeconds;
+  const fadeOutStart = startAt + (durationInSeconds - FADE);
+  const fadeOutEnd = startAt + durationInSeconds;
   rainGain.gain.setValueAtTime(rainVolume, fadeOutStart);
   rainGain.gain.exponentialRampToValueAtTime(SILENT_VOLUME, fadeOutEnd);
 
   // The rain loops forever, so stop it once it has faded out
   rainSource.stop(fadeOutEnd);
+}
+
+/**
+ * Converts recorded samples to the 16-bit numbers that a WAV file uses.
+ *
+ * @param {Float32Array} samples - The recorded samples, from -1 to 1.
+ * @returns {Int16Array} The same samples, from -32767 to 32767.
+ */
+function convertToWavSamples(samples){
+  const loudestWavValue = 32767;
+  return Int16Array.from(samples, (sample) => {
+    const limitedSample = Math.max(-1, Math.min(1, sample));
+    return Math.round(limitedSample * loudestWavValue);
+  });
+}
+
+/**
+ * Creates the first 44 bytes of a WAV file, which tell the audio player how to read the rest.
+ *
+ * @param {number} audioByteCount - The size of the sound that follows, in bytes.
+ * @returns {ArrayBuffer} The header.
+ */
+function createWavHeader(audioByteCount){
+  const headerByteCount = 44;
+  const channelCount = 1;
+  const bytesPerSample = 2;
+  const header = new DataView(new ArrayBuffer(headerByteCount));
+  const writeText = (position, text) => {
+    [...text].forEach((letter, index) => header.setUint8(position + index, letter.charCodeAt(0)));
+  };
+
+  writeText(0, 'RIFF');
+  header.setUint32(4, headerByteCount - 8 + audioByteCount, true); // file size after this number
+  writeText(8, 'WAVE');
+  writeText(12, 'fmt ');
+  header.setUint32(16, 16, true); // size of the format description
+  header.setUint16(20, 1, true); // 1 = uncompressed sound
+  header.setUint16(22, channelCount, true);
+  header.setUint32(24, RECORDING_SAMPLE_RATE, true);
+  header.setUint32(28, RECORDING_SAMPLE_RATE * channelCount * bytesPerSample, true); // bytes per second
+  header.setUint16(32, channelCount * bytesPerSample, true);
+  header.setUint16(34, bytesPerSample * 8, true); // bits per sample
+  writeText(36, 'data');
+  header.setUint32(40, audioByteCount, true);
+  return header.buffer;
+}
+
+/**
+ * Records the shortest session and cuts it into an opening, a piece of rain
+ * that can repeat without a gap, and an ending.
+ *
+ * @returns {Promise<void>} Resolves once recordingParts is ready.
+ */
+async function prepareRecording(){
+  const masterVolume = 0.85;
+  const bongVolume = 0.55;
+  const closingBongAt = SHORTEST_SESSION_SECONDS - 0.1; // just before the session ends
+  const recordingSeconds = SHORTEST_SESSION_SECONDS + CLOSING_BONG_SECONDS;
+
+  // An offline audio context records the sound at full speed instead of playing it
+  const sampleCount = recordingSeconds * RECORDING_SAMPLE_RATE;
+  const audioContext = new OfflineAudioContext(1, sampleCount, RECORDING_SAMPLE_RATE);
+  const masterGain = audioContext.createGain();
+  masterGain.gain.value = masterVolume;
+  masterGain.connect(audioContext.destination);
+
+  playBong(audioContext, masterGain, 0, bongVolume);
+  startRain(audioContext, masterGain, RAIN_DELAY_SECONDS, SHORTEST_SESSION_SECONDS);
+  playBong(audioContext, masterGain, closingBongAt, bongVolume);
+
+  const recording = await audioContext.startRendering();
+  const wavSamples = convertToWavSamples(recording.getChannelData(0));
+
+  // Cut the loop after the fade-in, once the rain has a steady volume
+  const loopStartSeconds = RAIN_DELAY_SECONDS + FADE + 1;
+  const loopStart = loopStartSeconds * RECORDING_SAMPLE_RATE;
+  const loopEnd = loopStart + RAIN_LOOP_SECONDS * RECORDING_SAMPLE_RATE;
+  recordingParts = {
+    opening: new Blob([wavSamples.slice(0, loopEnd)]),
+    rainLoop: new Blob([wavSamples.slice(loopStart, loopEnd)]),
+    ending: new Blob([wavSamples.slice(loopEnd)])
+  };
+}
+
+/**
+ * Builds the audio file for a whole session by repeating the rain loop
+ * between the opening and the ending.
+ *
+ * @param {number} durationInSeconds - The session length in seconds.
+ * @returns {Blob} The WAV file.
+ */
+function buildSessionRecording(durationInSeconds){
+  const { opening, rainLoop, ending } = recordingParts;
+  const loopCount = Math.round((durationInSeconds - SHORTEST_SESSION_SECONDS) / RAIN_LOOP_SECONDS);
+  const audioByteCount = opening.size + loopCount * rainLoop.size + ending.size;
+  const repeatedRain = new Array(loopCount).fill(rainLoop);
+  return new Blob([createWavHeader(audioByteCount), opening, ...repeatedRain, ending], { type: 'audio/wav' });
+}
+
+/**
+ * Removes the current recording from the audio player and from memory.
+ * This also removes it from the lock screen.
+ *
+ * @returns {void}
+ */
+function unloadRecording(){
+  clearInterval(fadeOutTimer);
+  audioPlayer.pause();
+  audioPlayer.removeAttribute('src');
+  audioPlayer.load();
+  if(recordingUrl) URL.revokeObjectURL(recordingUrl);
+  recordingUrl = null;
+}
+
+/**
+ * Quickly fades out the recording and then unloads it.
+ * iPhones do not let a website change the volume, so there it stops right away.
+ *
+ * @returns {void}
+ */
+function fadeOutRecording(){
+  const volumeStep = 0.1;
+  const stepDurationInMs = 60;
+
+  clearInterval(fadeOutTimer);
+  fadeOutTimer = setInterval(() => {
+    const previousVolume = audioPlayer.volume;
+    audioPlayer.volume = Math.max(0, previousVolume - volumeStep);
+    const canChangeVolume = audioPlayer.volume !== previousVolume;
+    if(!canChangeVolume || audioPlayer.volume === 0) unloadRecording();
+  }, stepDurationInMs);
+}
+
+/**
+ * Shows the name of the sound on the lock screen, on phones that support it.
+ *
+ * @returns {void}
+ */
+function showOnLockScreen(){
+  if(!('mediaSession' in navigator) || !window.MediaMetadata) return;
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: 'Rain',
+    artist: formatSecondsToWords(sessionSeconds)
+  });
+}
+
+/**
+ * Changes the icon of the play button and its description for screen readers.
+ *
+ * @param {string} iconSvg - The icon to show: iconPlay or iconPause.
+ * @param {string} description - What pressing the button does.
+ * @returns {void}
+ */
+function updatePlayButton(iconSvg, description){
+  icon.innerHTML = iconSvg;
+  playBtn.setAttribute('aria-label', description);
 }
 
 /**
@@ -272,7 +441,7 @@ function startRain(startAt){
  * @returns {void}
  */
 function tick(){
-  const elapsedSeconds = ctx.currentTime - startTime;
+  const elapsedSeconds = audioPlayer.currentTime;
   const remainingSeconds = sessionSeconds - elapsedSeconds;
 
   if(remainingSeconds <= 0){
@@ -288,7 +457,9 @@ function tick(){
   const ringOffset = CIRC * (1 - progress); // the part of the ring that is still empty
   ring.setAttribute('stroke-dashoffset', ringOffset.toFixed(1));
 
-  if(elapsedSeconds < FADE){
+  if(audioPlayer.paused){
+    subEl.textContent = 'paused';
+  } else if(elapsedSeconds < FADE){
     subEl.textContent = 'settling in';
   } else if(remainingSeconds < FADE){
     subEl.textContent = 'letting go';
@@ -310,8 +481,7 @@ function finish(){
 
   running = false;
   updateDurationArrows();
-  icon.innerHTML = iconPlay;
-  playBtn.setAttribute('aria-label', 'Start meditation');
+  updatePlayButton(iconPlay, 'Start meditation');
   subEl.textContent = 'session complete';
 
   if(rafId) cancelAnimationFrame(rafId);
@@ -324,78 +494,75 @@ function finish(){
 }
 
 /**
- * Ends a session early: cancels the timers, quickly fades out the rain
- * and resets the display.
+ * Ends a session early: fades out the sound and resets the display.
  *
  * @returns {void}
  */
 function stop(){
-  const fadeOutSeconds = 0.6;
-  const stopAfterSeconds = 0.7; // just after the fade-out has ended
-
   running = false;
   updateDurationArrows();
   if(rafId) cancelAnimationFrame(rafId);
-  if(endTimer) clearTimeout(endTimer);
+  fadeOutRecording();
 
-  const now = ctx ? ctx.currentTime : 0;
-  if(rainGain){
-    // Drop the planned fades and fade out from the current volume instead
-    rainGain.gain.cancelScheduledValues(now);
-    rainGain.gain.setValueAtTime(rainGain.gain.value, now);
-    rainGain.gain.exponentialRampToValueAtTime(SILENT_VOLUME, now + fadeOutSeconds);
-  }
-  if(rainSource){
-    try {
-      rainSource.stop(now + stopAfterSeconds);
-    } catch(error){
-      // Ignore errors from stopping the rain
-    }
-  }
-
-  icon.innerHTML = iconPlay;
-  playBtn.setAttribute('aria-label', 'Start meditation');
+  updatePlayButton(iconPlay, 'Start meditation');
   showSessionLength();
   ring.setAttribute('stroke-dashoffset', CIRC.toFixed(1));
   subEl.textContent = 'press play';
 }
 
 /**
- * Starts a session: sets up the audio if needed, plays the opening bong,
- * starts the rain, schedules the closing bong and starts updating the display.
+ * Plays the recording, or continues it after a pause.
+ * Ends the session if the browser refuses to play it.
  *
- * @returns {Promise<void>} Resolves once the session has started.
+ * @returns {Promise<void>} Resolves once the sound plays or has failed.
  */
-async function start(){
-  const masterVolume = 0.85;
-  const bongVolume = 0.55;
-  const startDelaySeconds = 0.05; // gives the browser a moment to prepare the sound
-  const rainDelaySeconds = 0.5; // the rain starts just after the bong
-
-  // Create the audio context once, on the first click
-  if(!ctx){
-    ctx = new (window.AudioContext || window.webkitAudioContext)();
-    master = ctx.createGain();
-    master.gain.value = masterVolume;
-    master.connect(ctx.destination);
+async function playRecording(){
+  try {
+    await audioPlayer.play();
+  } catch(error){
+    const wasInterrupted = error.name === 'AbortError'; // stopped or restarted before it could play
+    if(wasInterrupted || !running) return;
+    stop();
+    subEl.textContent = 'could not play the sound, try again';
   }
-  if(ctx.state === 'suspended') await ctx.resume();
+}
+
+/**
+ * Starts a session: builds the recording for the chosen length, plays it
+ * and starts updating the display.
+ *
+ * @returns {void}
+ */
+function start(){
+  unloadRecording(); // the previous session may still be fading out
+  recordingUrl = URL.createObjectURL(buildSessionRecording(sessionSeconds));
+  audioPlayer.src = recordingUrl;
+  audioPlayer.volume = 1;
 
   running = true;
   updateDurationArrows();
-  icon.innerHTML = iconPause;
-  playBtn.setAttribute('aria-label', 'Stop meditation');
+  updatePlayButton(iconPause, 'Stop meditation');
   subEl.textContent = 'beginning';
 
-  startTime = ctx.currentTime + startDelaySeconds;
-  playBong(startTime, bongVolume);
-  startRain(startTime + rainDelaySeconds);
-
-  const closingBongDelayInMs = (sessionSeconds - 0.1) * 1000; // just before the session ends
-  endTimer = setTimeout(() => {
-    if(running) playBong(ctx.currentTime, bongVolume);
-  }, closingBongDelayInMs);
+  playRecording();
+  showOnLockScreen();
   rafId = requestAnimationFrame(tick);
+}
+
+/**
+ * Prepares the sound when the page loads. The play button works once this is done.
+ *
+ * @returns {Promise<void>} Resolves once the sound is ready or has failed.
+ */
+async function prepareApp(){
+  playBtn.disabled = true;
+  try {
+    await prepareRecording();
+    playBtn.disabled = false;
+  } catch(error){
+    console.error(error);
+    subEl.textContent = 'this browser cannot create the sound';
+  }
 }
 
 showSessionLength();
@@ -411,6 +578,22 @@ swipeArea.addEventListener('touchmove', moveSwipe, { passive: true });
 swipeArea.addEventListener('touchend', endSwipe);
 swipeArea.addEventListener('touchcancel', endSwipe);
 
-playBtn.addEventListener('click', () => {
-  if(running) stop(); else start();
+// The recording can also be paused from outside the page, such as on the lock screen
+audioPlayer.addEventListener('pause', () => {
+  if(running && !audioPlayer.ended) updatePlayButton(iconPlay, 'Continue meditation');
 });
+audioPlayer.addEventListener('play', () => {
+  if(running) updatePlayButton(iconPause, 'Stop meditation');
+});
+audioPlayer.addEventListener('ended', () => {
+  if(running) finish(); // the screen was locked, so tick has not done this yet
+  unloadRecording();
+});
+
+playBtn.addEventListener('click', () => {
+  if(!running) start();
+  else if(audioPlayer.paused) playRecording();
+  else stop();
+});
+
+prepareApp();
